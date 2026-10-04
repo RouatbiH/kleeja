@@ -308,3 +308,7 @@ $update_schema[12]['functions'] = [
         ]);
     },
 ];
+
+$update_schema[13]['sql'] = [
+    'fix_core_configs_plg_id' => "UPDATE `{$dbprefix}config` SET `plg_id` = 0 WHERE `name` IN ('last_online_time_update', 'klj_clean_files_from', 'most_user_online_ever', 'expand_menu', 'firstime', 'queue', 'default_group');",
+];
