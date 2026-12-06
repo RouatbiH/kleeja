@@ -19,8 +19,9 @@ if (!defined('IN_COMMON')) {
 // update of the dashboard), and in the updater of the version that is being updated, which copies the
 // new files and runs this file with its own functions and database class still loaded.
 // So the functions here use only what the older versions have too: no BIND (the database class of
-// Kleeja 3 doesn't know it), the result of a query is given to fetch() and freeresult() (Kleeja 3 takes
-// the last result when it gets false), and nothing of includes/ that is new in this version.
+// Kleeja 3 doesn't know it), or a branch on version_compare(KLEEJA_VERSION, '4.0.0', '<') that writes the query
+// for the database class of Kleeja 3 (see update 12), the result of a query is given to fetch() and freeresult()
+// (Kleeja 3 takes the last result when it gets false), and nothing of includes/ that is new in this version.
 // A failed query of Kleeja 3 on MySQL throws an exception and stops its updater, with the site closed.
 $update_schema = [];
 
@@ -274,4 +275,36 @@ $update_schema[11]['sql'] = [
         "\r\n" .
         ' <label>{lang.NO}<input type="radio" id="verify_email" name="verify_email" value="0"  <IF NAME="con.verify_email==0"> checked="checked"</IF> /></label>' .
         "', 11, 'general', 0, 0);",
+];
+
+//h_key, the secret of the login cookies and the form keys, is made again from random bytes. It ends every login
+//and every open form once, and the login cookies of the older versions are not read anymore anyway.
+//a new install makes its random h_key on its first visit, see includes/common.php
+//the link of the mail of a forgotten password works for one hour now, hash_key_expire is when it ends,
+//so the links that were sent before this update, which have 0, are no good anymore
+$update_schema[12]['sql'] = [
+    'users_hash_key_expire' => "ALTER TABLE `{$dbprefix}users` ADD `hash_key_expire` INT(11) NOT NULL DEFAULT '0';",
+];
+
+$update_schema[12]['functions'] = [
+    function () {
+        global $SQL, $dbprefix;
+
+        //hexadecimal letters only, nothing to escape in the query of the older database class
+        $new_key = bin2hex(random_bytes(20));
+
+        //Kleeja 3 runs this file with its own database class, which has no BIND
+        if (version_compare(KLEEJA_VERSION, '4.0.0', '<')) {
+            $SQL->query("UPDATE `{$dbprefix}config` SET `value` = '{$new_key}' WHERE `name` = 'h_key'");
+
+            return;
+        }
+
+        $SQL->build([
+            'UPDATE' => "{$dbprefix}config",
+            'SET' => '`value` = :value',
+            'WHERE' => "`name` = 'h_key'",
+            'BIND' => ['value' => $new_key],
+        ]);
+    },
 ];

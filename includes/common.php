@@ -103,13 +103,30 @@ function is_bot(array $bots = ['googlebot', 'bing', 'msnbot']): bool
 
 $starttm = get_microtime();
 
-if (!is_bot() && PHP_SESSION_ACTIVE !== session_status() && !headers_sent()) {
+//a POST from another site (a payment gateway sending the buyer back) comes without the cookies, they are
+//SameSite=Lax. A new session would send a new cookie that replaces the one of this browser, and its login
+//to the control panel, so that request goes without a session, like the bots
+$is_cross_site_post_without_session =
+    ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' &&
+    ($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '') === 'cross-site' &&
+    empty($_COOKIE[session_name()]);
+
+if (!is_bot() && !$is_cross_site_post_without_session && PHP_SESSION_ACTIVE !== session_status() && !headers_sent()) {
     if (function_exists('ini_set')) {
         ini_set('session.use_cookies', 1);
         ini_set('session.lazy_write', 1);
         ini_set('session.cache_expire', 0);
         ini_set('session.cache_limiter', '');
         ini_set('session.use_only_cookies', 1);
+        //an id that this server didn't make is replaced with a new one,
+        //and the cookie of the session is not read by scripts, nor sent with the requests of other sites
+        ini_set('session.use_strict_mode', 1);
+        ini_set('session.cookie_httponly', 1);
+        ini_set('session.cookie_samesite', 'Lax');
+
+        if (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off') {
+            ini_set('session.cookie_secure', 1);
+        }
     }
 
     if (!session_start()) {
@@ -264,7 +281,8 @@ if (is_null($config['style']) || empty($config['style'])) {
 
 //check h_kay, important for kleeja
 if (empty($config['h_key'])) {
-    $h_k = sha1(microtime() . rand(0, 100));
+    //the secret of the cookies and the form keys, 160 random bits
+    $h_k = bin2hex(random_bytes(20));
 
     if (!update_config('h_key', $h_k)) {
         add_config('h_key', $h_k);

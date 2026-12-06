@@ -79,8 +79,8 @@ include_once PATH . 'includes/usr.php';
 include_once PATH . 'includes/functions_alternative.php';
 
 $usrcp = new usrcp();
-$password = !empty($cli_options['password']) ? (string) $cli_options['password'] : (string) mt_rand();
-$user_salt = substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+$password = !empty($cli_options['password']) ? (string) $cli_options['password'] : bin2hex(random_bytes(8));
+$user_salt = $usrcp->new_salt();
 //the login page hashes the password HTML encoded, as p() gives it
 $user_pass = $usrcp->kleeja_hash_password(kleeja_html_encode(trim($password)) . $user_salt);
 $user_name = $clean_name = 'admin';

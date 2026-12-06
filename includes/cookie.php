@@ -68,7 +68,7 @@ class KleejaCookie
                 $config['cookie_path'] .
                 $domain .
                 (!$config['cookie_secure'] ? '' : '; secure') .
-                '; HttpOnly',
+                '; HttpOnly; SameSite=Lax',
             false,
         );
     }

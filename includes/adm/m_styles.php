@@ -31,6 +31,12 @@ if (!empty($case) && in_array($case, ['select', 'download', 'dfolder'])) {
         http_response_code(401);
         kleeja_admin_err($lang['INVALID_GET_KEY'], $action);
     }
+
+    //these cases change the folder of the style, style is the name of one folder in styles/
+    if (ig('style') && !kleeja_is_folder_name(g('style'))) {
+        http_response_code(400);
+        kleeja_admin_err($lang['ERROR_TRY_AGAIN'], $action);
+    }
 }
 
 //check _POST Csrf token, the upload form sends newstyle, and ?case=upload without it is checked too
@@ -287,7 +293,19 @@ switch ($case):
         break;
 
     case 'dfolder':
-        $style_name = preg_replace('/[^a-z0-9_\-\.]/i', '', g('style'));
+        //deleting a folder is for the founders, like uploading and downloading one
+        if (intval($userinfo['founder']) !== 1) {
+            http_response_code(401);
+            kleeja_admin_err($lang['HV_NOT_PRVLG_ACCESS'], $action);
+        }
+
+        //an empty name would be the styles folder itself
+        $style_name = g('style');
+
+        if (!kleeja_is_folder_name($style_name)) {
+            http_response_code(400);
+            kleeja_admin_err($lang['ERROR_TRY_AGAIN'], $action);
+        }
 
         //can not delete default style
         if ($config['style'] === $style_name) {

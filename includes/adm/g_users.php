@@ -258,7 +258,7 @@ elseif (ip('newuser')) {
     //no errors, lets do process
     if (empty($ERRORS)) {
         $name = kleeja_html_encode(trim(p('lname')));
-        $user_salt = (string) substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+        $user_salt = $usrcp->new_salt();
         //hash the same password text that the login checks
         $pass = (string) $usrcp->kleeja_hash_password(trim(p('lpass')) . $user_salt);
         $mail = (string) trim(strtolower(p('lmail')));
@@ -382,9 +382,10 @@ if (ip('edituser')) {
         }
 
         if (trim(p('l_pass')) !== '') {
-            $user_salt = substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+            $user_salt = $usrcp->new_salt();
             $pass_hash = $usrcp->kleeja_hash_password(trim(p('l_pass')) . $user_salt);
-            $pass = 'password = :password, password_salt = :salt,';
+            //a new password ends a reset link that was asked before it
+            $pass = "password = :password, password_salt = :salt, hash_key = '', hash_key_expire = 0,";
         }
     }
 
@@ -413,6 +414,11 @@ if (ip('edituser')) {
         ];
 
         $SQL->build($update_query);
+
+        //a new password ends the logins of every browser, keep this one when admins change their own
+        if ($pass !== '' && $userid === (int) $usrcp->id()) {
+            $usrcp->refresh_login_cookie();
+        }
 
         if ($SQL->affected()) {
             kleeja_admin_info(

@@ -739,6 +739,32 @@ function redirect(string $url, bool $header = true, bool $exit = true, int $sec 
 }
 
 /**
+ * the page to go to after the login, from ?return=: a page of this site only, any other address is the home page
+ * @param  string $return g('return')
+ * @return string
+ */
+function kleeja_login_return_url(string $return): string
+{
+    global $config;
+
+    $site = rtrim($config['siteurl'], '/') . '/';
+    $url = trim(kleeja_html_decode(urldecode($return)));
+
+    //no quotes, spaces or backslashes
+    if ($url === '' || preg_match('/[\s\'"<>\\\\]/', $url)) {
+        return $site;
+    }
+
+    //a full address, on this site only
+    if (preg_match('#^([a-z][a-z0-9+.\-]*:|//)#i', $url)) {
+        return stripos($url, $site) === 0 ? $url : $site;
+    }
+
+    //a page of the site relative to its address, like ucp.php?go=fileuser
+    return $url[0] === '/' ? $site : $site . $url;
+}
+
+/**
  *
  * Prevent CSRF,
  *
@@ -750,7 +776,8 @@ function kleeja_add_form_key_get(string $request_id): string
 {
     global $config;
 
-    $return = 'formkey=' . substr(sha1($config['h_key'] . date('H-d-m') . $request_id), 0, 20);
+    $return =
+        'formkey=' . substr(sha1($config['h_key'] . kleeja_form_key_secret() . date('H-d-m') . $request_id), 0, 20);
 
     extract(runHook('kleeja_add_form_key_get_func', get_defined_vars()));
 
@@ -766,9 +793,13 @@ function kleeja_check_form_key_get(string $request_id): bool
     //the key changes every hour, the one of the last hour is still good,
     //so a page opened at 10:59 and used at 11:00 (or a long update between its steps) is not refused
     foreach ([time(), time() - 3600] as $key_time) {
-        $token = substr(sha1($config['h_key'] . date('H-d-m', $key_time) . $request_id), 0, 20);
+        $token = substr(
+            sha1($config['h_key'] . kleeja_form_key_secret() . date('H-d-m', $key_time) . $request_id),
+            0,
+            20,
+        );
 
-        if ($token === g('formkey')) {
+        if (hash_equals($token, (string) g('formkey'))) {
             $return = true;
 
             break;
@@ -778,6 +809,21 @@ function kleeja_check_form_key_get(string $request_id): bool
     extract(runHook('kleeja_check_form_key_get_func', get_defined_vars()));
 
     return $return;
+}
+
+/**
+ * the part of the form keys that belongs to the visitor: the key of a page that a user opened is good for that
+ * user only, the key that another account got is refused. It is not kept in the session, so the forms of other
+ * tabs still work after a new login of the same user, and a browser without cookies can still send them
+ * @return string empty for guests, the keys of guests are the same for all of them, as they were before
+ */
+function kleeja_form_key_secret(): string
+{
+    global $usrcp;
+
+    $user_id = is_object($usrcp) ? $usrcp->id() : false;
+
+    return $user_id === false ? '' : 'user-' . $user_id;
 }
 
 /**
@@ -791,7 +837,7 @@ function kleeja_add_form_key(string $form_name): string
     $now = time();
     $return =
         '<input type="hidden" name="k_form_key" value="' .
-        sha1($config['h_key'] . $form_name . $now) .
+        sha1($config['h_key'] . kleeja_form_key_secret() . $form_name . $now) .
         '" /><input type="hidden" name="k_form_time" value="' .
         $now .
         '" />' .
@@ -826,7 +872,7 @@ function kleeja_check_form_key(string $form_name, int $require_time = 300): bool
 
         //check time that user spent in the form
         if ($different && (!$require_time || $require_time >= $different)) {
-            if (sha1($config['h_key'] . $form_name . $time_was) === $key_was) {
+            if (hash_equals(sha1($config['h_key'] . kleeja_form_key_secret() . $form_name . $time_was), $key_was)) {
                 $return = true;
             }
         }

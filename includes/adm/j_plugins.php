@@ -37,6 +37,12 @@ if (!empty($case) && in_array($case, ['install', 'uninstall', 'enable', 'disable
         http_response_code(401);
         kleeja_admin_err($lang['INVALID_GET_KEY']);
     }
+
+    //these cases read or change the folder of the plugin, plg is the name of one folder in plugins/
+    if (ig('plg') && !kleeja_is_folder_name(g('plg'))) {
+        http_response_code(400);
+        kleeja_admin_err($lang['ERROR_TRY_AGAIN'], $action);
+    }
 }
 
 //check _POST Csrf token, the upload form sends newplugin, and ?case=upload without it is checked too
@@ -707,7 +713,19 @@ switch ($case):
         break;
 
     case 'dfolder':
-        $plugin_name = preg_replace('/[^a-z0-9_\-\.]/i', '', g('plg'));
+        //deleting a folder is for the founders, like installing and downloading a plugin
+        if (intval($userinfo['founder']) !== 1) {
+            http_response_code(401);
+            kleeja_admin_err($lang['HV_NOT_PRVLG_ACCESS'], $action);
+        }
+
+        //an empty name would be the plugins folder itself
+        $plugin_name = g('plg');
+
+        if (!kleeja_is_folder_name($plugin_name)) {
+            http_response_code(400);
+            kleeja_admin_err($lang['ERROR_TRY_AGAIN'], $action);
+        }
 
         $plugin_folder_path = PATH . KLEEJA_PLUGINS_FOLDER . '/' . $plugin_name;
 

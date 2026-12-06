@@ -222,7 +222,7 @@ SOFTWARE.';
             $usrcp = new usrcp();
 
             //p() HTML encodes the values once, the same way the rest of Kleeja keeps them in the database
-            $user_salt = substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+            $user_salt = $usrcp->new_salt();
             $user_pass = $usrcp->kleeja_hash_password(p('password') . $user_salt);
             $user_name = p('username');
             $user_mail = strtolower(p('email'));

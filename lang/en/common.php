@@ -75,20 +75,19 @@ return [
     'CURRENT_PASS_WRONG' => 'Current password is wrong, it must be written correctly to change your data!',
     'DATA_CHANGED_NO' => 'No new details entered.',
     'LOST_PASS_FORUM' => 'Go to the forum to change your details ?',
-    'GET_LOSTPASS' => 'Get your password',
-    'E_GET_LOSTPASS' => 'Enter your email to receive your password.',
+    'GET_LOSTPASS' => 'Reset your password',
+    'E_GET_LOSTPASS' =>
+        'Enter the email address of your account, and we will send you a link to choose a new password.',
     'WRONG_DB_EMAIL' => 'The specified email address cannot be found in our database!',
     'MAIL_HELLO' => 'Hello %s,',
     'MAIL_REGARDS' => "Best regards,\n%s",
     'MAIL_GET_PASS_SUBJECT' => 'Reset your password on %s',
     'MAIL_GET_PASS_INTRO' =>
-        'We received a request to reset the password of your account on %s. Here is your new password:',
-    'MAIL_GET_PASS_NEWPASS' => 'New password: %s',
-    'MAIL_GET_PASS_CONFIRM' =>
-        'To start using it, confirm the request with the button below. After you log in, we recommend changing it from your profile.',
-    'MAIL_GET_PASS_BUTTON' => 'Confirm the new password',
+        'We received a request to reset the password of your account on %s. Choose a new password with the button below.',
+    'MAIL_GET_PASS_CONFIRM' => 'The link works once, for one hour.',
+    'MAIL_GET_PASS_BUTTON' => 'Choose a new password',
     'MAIL_GET_PASS_IGNORE' =>
-        "If you didn't request a new password, you can ignore this email. Your current password stays the same until the request is confirmed.",
+        "If you didn't request a new password, you can ignore this email. Your password stays the same.",
     'MAIL_VERIFY_EMAIL_SUBJECT' => 'Verify your email address on %s',
     'MAIL_VERIFY_EMAIL_INTRO' =>
         'Thank you for registering on %s. To activate your account, verify your email address with the button below.',
@@ -111,9 +110,13 @@ return [
     'MAIL_CALL_REPLY_SUBJECT' => 'Reply to your message on %s',
     'MAIL_CALL_REPLY_INTRO' => 'Thank you for contacting %s. The site administration has replied to your message:',
     'MAIL_YOUR_MESSAGE' => 'Your message:',
-    'CANT_SEND_NEWPASS' => 'Error... the new password could not be sent!',
-    'OK_SEND_NEWPASS' => 'We have sent you the new password',
+    'CANT_SEND_NEWPASS' => 'Error... the email to reset your password could not be sent!',
+    'OK_SEND_NEWPASS' =>
+        'If an account uses this email address, we sent it a link to choose a new password. The link works for one hour.',
     'OK_APPLY_NEWPASS' => 'New password set. you can now login to your account.',
+    'E_GET_NEWPASS' => 'Choose the new password of your account.',
+    'RESET_LINK_INVALID' =>
+        'This link is not valid, or it has expired. Ask for a new one from the Forgot Password page.',
     'REGISTER_VERIFY_EMAIL' =>
         'Thank you for registering. We sent a verification link to your email address, open it to activate your account.',
     'CANT_SEND_VERIFY_EMAIL' =>
