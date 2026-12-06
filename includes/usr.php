@@ -14,6 +14,12 @@ if (!defined('IN_COMMON')) {
 
 class usrcp
 {
+    //the longest login, one year, whatever the login form sends
+    public const MAX_LOGIN_SECONDS = 31536000;
+
+    //how long the link of the mail of a forgotten password works, one hour, the words of the mail say so too
+    public const RESET_LINK_SECONDS = 3600;
+
     /**
      * the user of this request: id, group_id, name, mail and last_visit, a guest has only an id and a group.
      * A guest who logs in is replaced here, the constants USER_ID and the others can not be defined again
@@ -30,8 +36,8 @@ class usrcp
         int $expire = 86400,
         bool $loginadm = false,
     ): bool {
-        //expire
-        $expire = time() + ((int) $expire ? intval($expire) : 86400);
+        //expire, one day when nothing is given
+        $expire = time() + min((int) $expire > 0 ? (int) $expire : 86400, self::MAX_LOGIN_SECONDS);
         $name = trim($name);
         $pass = trim($pass);
 
@@ -39,12 +45,33 @@ class usrcp
 
         extract(runHook('data_func_usr_class', get_defined_vars()));
 
-        if ($return_now) {
-            return $login_status;
+        //normal, when no plugin of another user system did it
+        $logged_in = $return_now ? $login_status : $this->normal($name, $pass, $expire, $hashed, $loginadm);
+
+        //a login with the password, not the cookie of every visit, gets a new session id
+        if ($logged_in && !$hashed) {
+            $this->new_session();
         }
 
-        //normal
-        return $this->normal($name, $pass, $expire, $hashed, $loginadm);
+        return $logged_in;
+    }
+
+    //the salt of a new password, random bytes
+    public function new_salt(): string
+    {
+        return bin2hex(random_bytes(8));
+    }
+
+    /**
+     * a new session id, after a login or a logout
+     */
+    public function new_session(): void
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE || headers_sent()) {
+            return;
+        }
+
+        session_regenerate_id(true);
     }
 
     //get username by id
@@ -82,9 +109,10 @@ class usrcp
             'LIMIT' => '1',
         ];
 
+        //the login cookie gives the id and the password token of the user, it is compared below
         if ($hashed) {
-            $query['WHERE'] = 'id = :id AND password = :password';
-            $query['BIND'] = ['id' => intval($name), 'password' => kleeja_html_encode($pass)];
+            $query['WHERE'] = 'id = :id';
+            $query['BIND'] = ['id' => intval($name)];
         } else {
             $query['WHERE'] = 'clean_name = :clean_name';
             $query['BIND'] = ['clean_name' => $this->cleanusername($name)];
@@ -109,7 +137,7 @@ class usrcp
                     ////update old md5 hash to phpass hash
                     if ($row['password'] === $passmd5) {
                         ////new salt
-                        $new_salt = substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+                        $new_salt = $this->new_salt();
                         ////new password hash
                         $new_password = $this->kleeja_hash_password(trim($pass) . $new_salt);
 
@@ -130,8 +158,13 @@ class usrcp
                     }
                 }
 
+                //the admin panel login confirms the password of the user who is logged in
+                if ($loginadm && (int) $row['id'] !== (int) $this->id()) {
+                    return false;
+                }
+
                 if (
-                    ($phppass !== $row['password'] && $hashed) ||
+                    ($hashed && !hash_equals($this->password_token((string) $row['password']), $pass)) ||
                     ($this->kleeja_hash_password($phppass, $row['password']) !== true && $hashed === false)
                 ) {
                     return false;
@@ -160,7 +193,10 @@ class usrcp
                 $userinfo = $row;
 
                 if (!$hashed && !$loginadm) {
-                    $this->set_login_cookie($row, $expire);
+                    $this->set_login_cookie(
+                        ['password' => $this->password_token((string) $row['password'])] + $row,
+                        $expire,
+                    );
                 }
 
                 //if last visit > 1 minute then update it
@@ -193,42 +229,102 @@ class usrcp
         return $this->mail_unverified;
     }
 
+    /**
+     * the login cookie: id|password|expire|signature, every visit gives the id and the password to data() with $hashed,
+     * which checks them with the database, see kleeja_check_user()
+     * @param array $row    the id, and the password: password_token() of the hash of a user of Kleeja,
+     *                      or the token of a plugin of another user system, that its data_func_usr_class hook checks
+     * @param int   $expire when the cookie expires
+     */
     public function set_login_cookie(array $row, int $expire): void
     {
-        $user_y = base64_encode(
-            serialize([
-                'id' => $row['id'],
-                'name' => $row['name'],
-                'mail' => $row['mail'],
-                'last_visit' => $row['last_visit'],
-            ]),
-        );
-
-        $hash_key_expire = $this->ulogu_signature(
-            (string) $row['id'],
-            (string) $row['password'],
-            (string) $expire,
-            (string) $row['group_id'],
-            $user_y,
-        );
+        $id = (string) $row['id'];
+        $password = (string) $row['password'];
 
         cookie()->set(
             'ulogu',
-            $this->en_de_crypt(
-                $row['id'] .
-                    '|' .
-                    $row['password'] .
-                    '|' .
-                    $expire .
-                    '|' .
-                    $hash_key_expire .
-                    '|' .
-                    $row['group_id'] .
-                    '|' .
-                    $user_y,
+            $this->encode_login_cookie(
+                $id . '|' . $password . '|' . $expire . '|' . $this->ulogu_signature($id, $password, (string) $expire),
             ),
             $expire,
         );
+    }
+
+    /**
+     * what the login cookie of a user of Kleeja carries in place of the hash of the password: a keyed hash of it,
+     * so a new password ends the logins of the other browsers
+     */
+    public function password_token(#[\SensitiveParameter] string $password_hash): string
+    {
+        return hash_hmac('sha256', 'login|' . $password_hash, $this->secret_key());
+    }
+
+    /**
+     * the id, the password and the expire time of the login cookie of this request, after its signature is checked
+     * @return array{id: string, password: string, expire: int}|false
+     */
+    public function login_cookie(): array|false
+    {
+        $cookie = cookie()->get('ulogu');
+
+        if ($cookie === false || $cookie === '') {
+            return false;
+        }
+
+        $parts = explode('|', $this->decode_login_cookie($cookie));
+
+        if (count($parts) !== 4) {
+            return false;
+        }
+
+        [$id, $password, $expire, $signature] = $parts;
+
+        //constant-time check of the signature, and the cookie is not expired
+        if (!hash_equals($this->ulogu_signature($id, $password, $expire), $signature) || (int) $expire <= time()) {
+            return false;
+        }
+
+        return ['id' => $id, 'password' => $password, 'expire' => (int) $expire];
+    }
+
+    /**
+     * make the login cookie of this browser again with the password token of the current user,
+     * after a new password, which ended the logins of every browser
+     */
+    public function refresh_login_cookie(): void
+    {
+        $cookie = $this->login_cookie();
+
+        if ($cookie !== false && ($row = $this->get_data('id, password'))) {
+            $this->set_login_cookie(
+                ['id' => $row['id'], 'password' => $this->password_token((string) $row['password'])],
+                $cookie['expire'],
+            );
+        }
+    }
+
+    //base64 that the cookie and the URL keep as it is
+    private function encode_login_cookie(string $data): string
+    {
+        return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+    }
+
+    private function decode_login_cookie(string $data): string
+    {
+        return (string) base64_decode(strtr($data, '-_', '+/'), true);
+    }
+
+    //the secret of this site, h_key, made in includes/common.php
+    private function secret_key(): string
+    {
+        global $config;
+
+        //never empty, a random one for this request only, no cookie is good with it
+        if (empty($config['h_key'])) {
+            $config['h_key'] = bin2hex(random_bytes(20));
+        }
+
+        return (string) $config['h_key'];
     }
 
     /*
@@ -304,6 +400,8 @@ class usrcp
 
         //is ther any cookies
         cookie()->set('ulogu', '', time() - 31536000); //31536000 = year
+
+        $this->new_session();
 
         return true;
     }
@@ -472,41 +570,21 @@ class usrcp
         cookie()->set($name, $value, $expire);
     }
 
-    //keyed signature (HMAC) over the whole login cookie payload
-    //covers id, password hash, expiry, group_id and the serialized user info,
-    //so none of these fields can be tampered with without knowing the secret h_key
-    public function ulogu_signature(
-        string $id,
-        string $password,
-        string $expire,
-        string $group_id,
-        string $u_info,
-    ): string {
-        global $config;
-
-        if (empty($config['h_key'])) {
-            $config['h_key'] = sha1(microtime());
-        }
-
-        return hash_hmac(
-            'sha256',
-            $id . '|' . $password . '|' . $expire . '|' . $group_id . '|' . $u_info,
-            (string) $config['h_key'],
-        );
+    //keyed signature (HMAC) over the login cookie: id, password and expire time,
+    //none of them can be changed without the secret key of the site
+    public function ulogu_signature(string $id, #[\SensitiveParameter] string $password, string $expire): string
+    {
+        return hash_hmac('sha256', $id . '|' . $password . '|' . $expire, $this->secret_key());
     }
 
-    //encrypt and decrypt any data with our function
+    //kept for the plugins of older versions only. It is not an encryption, so never use it for anything secret,
+    //the login cookie doesn't use it
     public function en_de_crypt(string $data, int $type = 1): string
     {
-        global $config;
         static $txt = [];
 
         if (empty($txt)) {
-            if (empty($config['h_key'])) {
-                $config['h_key'] = sha1(microtime());
-            }
-
-            $chars = str_split($config['h_key']);
+            $chars = str_split($this->secret_key());
 
             foreach (range('a', 'z') as $k => $v) {
                 if (!isset($chars[$k])) {
@@ -562,44 +640,32 @@ class usrcp
         if (cookie()->get('ulogu')) {
             $user_data = false;
 
-            [$user_id, $hashed_password, $expire_at, $hashed_expire, $group_id, $u_info] = @explode(
-                '|',
-                $this->en_de_crypt(cookie()->get('ulogu'), 2),
-            );
-
-            $expected_signature = $this->ulogu_signature(
-                (string) $user_id,
-                (string) $hashed_password,
-                (string) $expire_at,
-                (string) $group_id,
-                (string) $u_info,
-            );
-
-            //verify the signature (constant-time) and that the cookie is not expired
-            if (hash_equals($expected_signature, (string) $hashed_expire) && $expire_at > time()) {
-                if (user_can('enter_acp', $group_id)) {
-                    $user_data = $this->data($user_id, $hashed_password, hashed: true, expire: $expire_at);
-                } else {
-                    if (!empty($u_info)) {
-                        $userinfo = unserialize(base64_decode($u_info), ['allowed_classes' => false]);
-                        $userinfo['group_id'] = $group_id;
-                        $userinfo['password'] = $hashed_password;
-
-                        $this->set_current_user($userinfo);
-                        $user_data = true;
-                    }
-                }
+            //every visit checks the user with the database: a deleted user, a new password
+            //or another group take effect at once, not when the cookie expires
+            if (($cookie = $this->login_cookie()) !== false) {
+                $user_data = $this->data(
+                    $cookie['id'],
+                    $cookie['password'],
+                    hashed: true,
+                    expire: $cookie['expire'] - time(),
+                );
             }
 
-            if ($user_data === false) {
-                $this->logout();
-            } else {
+            if ($user_data !== false) {
                 return $user_data;
             }
-        } else {
-            //guest
-            $this->set_current_user($userinfo);
+
+            $this->logout();
+
+            //the cookie is no good anymore, the rest of this visit is a guest's
+            $userinfo = [
+                'id' => -1,
+                'group_id' => 2,
+            ];
         }
+
+        //guest
+        $this->set_current_user($userinfo);
 
         return false; //nothing
     }

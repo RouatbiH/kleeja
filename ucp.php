@@ -79,7 +79,8 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
             extract(runHook('login_after_submit2', get_defined_vars()));
 
             if (empty($ERRORS)) {
-                if (!$usrcp->data(p('lname'), p('lpass'), expire: !ip('remme') ? false : p('remme'))) {
+                //the seconds of "remember me", data() keeps them under usrcp::MAX_LOGIN_SECONDS
+                if (!$usrcp->data(p('lname'), p('lpass'), expire: ip('remme') ? p('remme', 'int') : 0)) {
                     $ERRORS['login_check'] = $usrcp->mail_unverified()
                         ? $lang['LOGIN_MAIL_NOT_VERIFIED']
                         : $lang['LOGIN_ERROR'];
@@ -88,7 +89,7 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
                     extract(runHook('login_data_no_error', get_defined_vars()));
 
                     if (ig('return')) {
-                        redirect(urldecode(g('return')));
+                        redirect(kleeja_login_return_url(g('return')));
                         $SQL->close();
 
                         exit();
@@ -215,7 +216,7 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
             //no errors, lets do process
             if (empty($ERRORS)) {
                 $name = kleeja_html_encode(trim(p('lname')));
-                $user_salt = (string) substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+                $user_salt = $usrcp->new_salt();
                 //hash the same password text that the login checks
                 $pass = (string) $usrcp->kleeja_hash_password(trim(p('lpass')) . $user_salt);
                 $mail = strtolower(trim(kleeja_html_encode(p('lmail'))));
@@ -780,7 +781,7 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
 
             //no errors , do it
             if (empty($ERRORS)) {
-                $user_salt = substr(base64_encode(pack('H*', sha1(mt_rand()))), 0, 7);
+                $user_salt = $usrcp->new_salt();
                 $mail = $new_mail
                     ? 'mail = :mail' . ($verification_hash !== null ? ', verification_hash = :verification_hash' : '')
                     : '';
@@ -789,7 +790,8 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
                         ? ($mail === '' ? '' : ', ') . 'show_my_filecp = :show_my_filecp'
                         : '';
                 $pass = !empty(p('ppass_new'))
-                    ? ($showmyfile !== '' || $mail !== '' ? ', ' : '') . 'password = :password, password_salt = :salt'
+                    ? ($showmyfile !== '' || $mail !== '' ? ', ' : '') .
+                        "password = :password, password_salt = :salt, hash_key = '', hash_key_expire = 0"
                     : '';
                 $id = (int) $usrcp->id();
 
@@ -818,13 +820,9 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
                         ($verification_hash !== null ? '<br />' . $lang['VERIFY_NEW_EMAIL_SENT'] : '');
                     $SQL->build($update_query);
 
-                    //Need to update cookies
-                    $ulogu = explode('|', (string) $usrcp->en_de_crypt((string) cookie()->get('ulogu'), 2));
-                    if (
-                        count($ulogu) === 6 &&
-                        ($row = $usrcp->get_data('id, name, mail, password, group_id, last_visit'))
-                    ) {
-                        $usrcp->set_login_cookie($row, (int) $ulogu[2]);
+                    //a new password ends the logins of every browser, this one stays logged in
+                    if ($pass !== '') {
+                        $usrcp->refresh_login_cookie();
                     }
                 }
 
@@ -857,171 +855,75 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
         //no error yet
         $ERRORS = false;
 
-        //after sent mail .. come here
-        //example: http://www.moyad.com/up/ucp.php?go=get_pass&activation_key=1af3405662ec373d672d003cf27cf998&uid=1
-
+        //the link of the mail, ucp.php?go=get_pass&activation_key=...&uid=1, opens a form to choose a new password
         if (ig('activation_key') && ig('uid')) {
             extract(runHook('get_pass_activation_key', get_defined_vars()));
 
-            $h_key = preg_replace('![^a-z0-9]!', '', g('activation_key'));
+            //the key is in the address of this page, no Referer header carries it to other sites
+            header('Referrer-Policy: no-referrer');
+
+            $reset_key = preg_replace('![^a-f0-9]!', '', strtolower(g('activation_key')));
             $u_id = g('uid', 'int');
 
-            //if it's empty ?
-            if (trim($h_key) === '') {
-                big_error('No hash key', 'This is not a good link ... try again!');
-            }
-
-            $result = $SQL->query("SELECT new_password FROM {$dbprefix}users WHERE hash_key = :hash_key AND id = :id", [
-                'hash_key' => $h_key,
+            $result = $SQL->query("SELECT hash_key, hash_key_expire FROM {$dbprefix}users WHERE id = :id", [
                 'id' => $u_id,
             ]);
+            $reset_row = $SQL->num_rows($result) ? $SQL->fetch_array($result) : false;
+            $SQL->freeresult($result);
 
-            if ($SQL->num_rows($result)) {
-                $npass = $SQL->fetch_array($result);
-                $npass = $npass['new_password'];
-                //password now will be same as new password
-                $update_query = [
-                    'UPDATE' => "{$dbprefix}users",
-                    'SET' => "password = :password, new_password = '', hash_key = ''",
-                    'WHERE' => 'id = :id',
-                    'BIND' => ['password' => $npass, 'id' => $u_id],
-                ];
-
-                extract(runHook('qr_update_newpass_activation', get_defined_vars()));
-
-                $SQL->build($update_query);
-
-                $text =
-                    $lang['OK_APPLY_NEWPASS'] .
-                    '<br /><a href="' .
-                    $config['siteurl'] .
-                    ($config['mod_writer'] ? 'login.html' : 'ucp.php?go=login') .
-                    '">' .
-                    $lang['LOGIN'] .
-                    '</a>';
-                kleeja_info($text);
-
-                exit();
-            }
-
-            //no else .. just do nothing cuz it's wrong and wrong mean spams !
-            redirect($config['siteurl'], true, true);
-
-            exit(); //i dont trust functions :)
-        }
-
-        //logon before ?
-        if ($usrcp->name()) {
-            extract(runHook('get_pass_logon_before', get_defined_vars()));
-            kleeja_info($lang['LOGINED_BEFORE']);
-        }
-
-        //_post
-        $t_rmail = p('rmail');
-
-        //no submit
-        if (!ip('submit')) {
-            extract(runHook('no_submit_get_pass', get_defined_vars()));
-        } else {
-            // submit
-            $ERRORS = [];
-
-            extract(runHook('submit_get_pass', get_defined_vars()));
-
-            //check for form key
-            if (!kleeja_check_form_key('get_pass')) {
-                $ERRORS['form_key'] = $lang['INVALID_FORM_KEY'];
-            }
-
-            if (!kleeja_check_captcha()) {
-                $ERRORS['captcha'] = $lang['WRONG_VERTY_CODE'];
-            }
-
-            if (empty(p('rmail'))) {
-                $ERRORS['empty_fields'] = $lang['EMPTY_FIELDS'];
-            }
-
+            //the database keeps a hash of the key, and the link works for usrcp::RESET_LINK_SECONDS once
             if (
-                !preg_match(
-                    '/^[_a-z0-9-]+(\.[_a-z0-9-]+)*@[a-z0-9-]+(\.[a-z0-9-]+)*(\.[a-z]{2,4})$/i',
-                    trim(strtolower(p('rmail'))),
-                )
+                $reset_row === false ||
+                $reset_key === '' ||
+                empty($reset_row['hash_key']) ||
+                (int) $reset_row['hash_key_expire'] < time() ||
+                !hash_equals((string) $reset_row['hash_key'], hash('sha256', $reset_key))
             ) {
-                $ERRORS['rmail'] = $lang['WRONG_EMAIL'];
-            } elseif (
-                $SQL->num_rows(
-                    $SQL->query("SELECT name FROM {$dbprefix}users WHERE mail = :mail", [
-                        'mail' => kleeja_html_encode(strtolower(p('rmail'))),
-                    ]),
-                ) === 0
-            ) {
-                $ERRORS['no_rmail'] = $lang['WRONG_DB_EMAIL'];
+                kleeja_err($lang['RESET_LINK_INVALID']);
             }
 
-            extract(runHook('submit_get_pass2', get_defined_vars()));
+            $stylee = 'get_pass_new';
+            $action = 'ucp.php?go=get_pass&amp;activation_key=' . $reset_key . '&amp;uid=' . $u_id;
+            $H_FORM_KEYS = kleeja_add_form_key('get_pass_new');
 
-            //no errors, lets do it
-            if (empty($ERRORS)) {
-                $query = [
-                    'SELECT' => 'u.*',
-                    'FROM' => "{$dbprefix}users u",
-                    'WHERE' => 'u.mail = :mail',
-                    'BIND' => ['mail' => kleeja_html_encode(strtolower(trim(p('rmail'))))],
-                ];
+            if (ip('submit')) {
+                $ERRORS = [];
 
-                extract(runHook('qr_select_mail_get_pass', get_defined_vars()));
-                $result = $SQL->build($query);
-
-                $row = $SQL->fetch_array($result);
-
-                //generate password
-                $chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-                $newpass = '';
-
-                for ($i = 0; $i < 7; ++$i) {
-                    $newpass .= substr($chars, mt_rand() % strlen($chars), 1);
+                if (!kleeja_check_form_key('get_pass_new')) {
+                    $ERRORS['form_key'] = $lang['INVALID_FORM_KEY'];
                 }
 
-                $hash_key = md5($newpass . time());
-                $pass = (string) $usrcp->kleeja_hash_password($newpass . $row['password_salt']);
-                $to = $row['mail'];
-                $subject = sprintf($lang['MAIL_GET_PASS_SUBJECT'], $config['sitename']);
-                $activation_link =
-                    $config['siteurl'] .
-                    'ucp.php?go=get_pass&activation_key=' .
-                    urlencode($hash_key) .
-                    '&uid=' .
-                    $row['id'];
-                $message = [
-                    ['type' => 'text', 'content' => sprintf($lang['MAIL_HELLO'], $row['name'])],
-                    ['type' => 'text', 'content' => sprintf($lang['MAIL_GET_PASS_INTRO'], $config['sitename'])],
-                    ['type' => 'alert', 'content' => sprintf($lang['MAIL_GET_PASS_NEWPASS'], $newpass)],
-                    ['type' => 'text', 'content' => $lang['MAIL_GET_PASS_CONFIRM']],
-                    ['type' => 'button', 'link' => $activation_link, 'label' => $lang['MAIL_GET_PASS_BUTTON']],
-                    ['type' => 'text', 'content' => $lang['MAIL_GET_PASS_IGNORE']],
-                    ['type' => 'text', 'content' => sprintf($lang['MAIL_REGARDS'], $config['sitename'])],
-                ];
+                //the login trims the password, see usrcp::data()
+                $new_pass = trim(p('npass'));
 
-                $update_query = [
-                    'UPDATE' => "{$dbprefix}users",
-                    'SET' => 'new_password = :new_password, hash_key = :hash_key',
-                    'WHERE' => 'id = :id',
-                    'BIND' => ['new_password' => $pass, 'hash_key' => $hash_key, 'id' => $row['id']],
-                ];
+                if ($new_pass === '') {
+                    $ERRORS['empty_fields'] = $lang['EMPTY_FIELDS'];
+                } elseif ($new_pass !== trim(p('npass2'))) {
+                    $ERRORS['pass_neq_pass2'] = $lang['PASS_NEQ_PASS2'];
+                }
 
-                extract(runHook('qr_update_newpass_get_pass', get_defined_vars()));
-                $SQL->build($update_query);
+                if (empty($ERRORS)) {
+                    $user_salt = $usrcp->new_salt();
 
-                $SQL->freeresult($result);
+                    //a new password ends the logins of every browser, see usrcp::password_token()
+                    $update_query = [
+                        'UPDATE' => "{$dbprefix}users",
+                        'SET' =>
+                            "password = :password, password_salt = :salt, new_password = '', hash_key = '', hash_key_expire = 0",
+                        'WHERE' => 'id = :id',
+                        'BIND' => [
+                            'password' => $usrcp->kleeja_hash_password($new_pass . $user_salt),
+                            'salt' => $user_salt,
+                            'id' => $u_id,
+                        ],
+                    ];
 
-                //send it
-                $send = send_mail($to, $message, $subject, $config['sitemail'], $config['sitename']);
+                    extract(runHook('qr_update_newpass_activation', get_defined_vars()));
 
-                if (!$send) {
-                    kleeja_err($lang['CANT_SEND_NEWPASS']);
-                } else {
+                    $SQL->build($update_query);
+
                     $text =
-                        $lang['OK_SEND_NEWPASS'] .
+                        $lang['OK_APPLY_NEWPASS'] .
                         '<br /><a href="' .
                         $config['siteurl'] .
                         ($config['mod_writer'] ? 'login.html' : 'ucp.php?go=login') .
@@ -1030,9 +932,126 @@ switch (ig('verify_email') ? 'verify_email' : g('go')) {
                         '</a>';
                     kleeja_info($text);
                 }
+            }
+        } else {
+            //logon before ?
+            if ($usrcp->name()) {
+                extract(runHook('get_pass_logon_before', get_defined_vars()));
+                kleeja_info($lang['LOGINED_BEFORE']);
+            }
 
-                //no need of this var
-                unset($newpass);
+            //_post
+            $t_rmail = p('rmail');
+
+            //no submit
+            if (!ip('submit')) {
+                extract(runHook('no_submit_get_pass', get_defined_vars()));
+            } else {
+                // submit
+                $ERRORS = [];
+
+                extract(runHook('submit_get_pass', get_defined_vars()));
+
+                //check for form key
+                if (!kleeja_check_form_key('get_pass')) {
+                    $ERRORS['form_key'] = $lang['INVALID_FORM_KEY'];
+                }
+
+                if (!kleeja_check_captcha()) {
+                    $ERRORS['captcha'] = $lang['WRONG_VERTY_CODE'];
+                }
+
+                if (empty(p('rmail'))) {
+                    $ERRORS['empty_fields'] = $lang['EMPTY_FIELDS'];
+                }
+
+                if (
+                    !preg_match(
+                        '/^[_a-z0-9-]+(\.[_a-z0-9-]+)*@[a-z0-9-]+(\.[a-z0-9-]+)*(\.[a-z]{2,4})$/i',
+                        trim(strtolower(p('rmail'))),
+                    )
+                ) {
+                    $ERRORS['rmail'] = $lang['WRONG_EMAIL'];
+                }
+
+                extract(runHook('submit_get_pass2', get_defined_vars()));
+
+                //no errors, lets do it
+                if (empty($ERRORS)) {
+                    $query = [
+                        'SELECT' => 'u.*',
+                        'FROM' => "{$dbprefix}users u",
+                        'WHERE' => 'u.mail = :mail',
+                        'BIND' => ['mail' => kleeja_html_encode(strtolower(trim(p('rmail'))))],
+                    ];
+
+                    extract(runHook('qr_select_mail_get_pass', get_defined_vars()));
+                    $result = $SQL->build($query);
+
+                    $row = $SQL->num_rows($result) ? $SQL->fetch_array($result) : false;
+                    $SQL->freeresult($result);
+
+                    //the answer is the same whether an account uses this email or not
+                    $send = true;
+
+                    if ($row) {
+                        //the mail has the key, the database a hash of it
+                        $reset_key = bin2hex(random_bytes(32));
+                        $to = $row['mail'];
+                        $subject = sprintf($lang['MAIL_GET_PASS_SUBJECT'], $config['sitename']);
+                        $activation_link =
+                            $config['siteurl'] .
+                            'ucp.php?go=get_pass&activation_key=' .
+                            $reset_key .
+                            '&uid=' .
+                            $row['id'];
+                        $message = [
+                            ['type' => 'text', 'content' => sprintf($lang['MAIL_HELLO'], $row['name'])],
+                            [
+                                'type' => 'text',
+                                'content' => sprintf($lang['MAIL_GET_PASS_INTRO'], $config['sitename']),
+                            ],
+                            ['type' => 'button', 'link' => $activation_link, 'label' => $lang['MAIL_GET_PASS_BUTTON']],
+                            ['type' => 'text', 'content' => $lang['MAIL_GET_PASS_CONFIRM']],
+                            ['type' => 'text', 'content' => $lang['MAIL_GET_PASS_IGNORE']],
+                            ['type' => 'text', 'content' => sprintf($lang['MAIL_REGARDS'], $config['sitename'])],
+                        ];
+
+                        $update_query = [
+                            'UPDATE' => "{$dbprefix}users",
+                            'SET' => "new_password = '', hash_key = :hash_key, hash_key_expire = :hash_key_expire",
+                            'WHERE' => 'id = :id',
+                            'BIND' => [
+                                'hash_key' => hash('sha256', $reset_key),
+                                'hash_key_expire' => time() + usrcp::RESET_LINK_SECONDS,
+                                'id' => $row['id'],
+                            ],
+                        ];
+
+                        extract(runHook('qr_update_newpass_get_pass', get_defined_vars()));
+                        $SQL->build($update_query);
+
+                        //send it
+                        $send = send_mail($to, $message, $subject, $config['sitemail'], $config['sitename']);
+                    }
+
+                    if (!$send) {
+                        kleeja_err($lang['CANT_SEND_NEWPASS']);
+                    } else {
+                        $text =
+                            $lang['OK_SEND_NEWPASS'] .
+                            '<br /><a href="' .
+                            $config['siteurl'] .
+                            ($config['mod_writer'] ? 'login.html' : 'ucp.php?go=login') .
+                            '">' .
+                            $lang['LOGIN'] .
+                            '</a>';
+                        kleeja_info($text);
+                    }
+
+                    //no need of this var
+                    unset($reset_key);
+                }
             }
         }
 

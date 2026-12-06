@@ -661,3 +661,14 @@ function adm_help_prepare_guide(string $id, array $guide, array $groups): array
         'sections' => $sections,
     ];
 }
+
+/**
+ * whether a name from the request is the name of one folder in styles/ or plugins/:
+ * letters, digits, _ - and dots, never "." or ".." or a path
+ * @param  string $name the name of a style or a plugin
+ * @return bool
+ */
+function kleeja_is_folder_name(string $name): bool
+{
+    return preg_match('/^[a-z0-9_\-][a-z0-9_\-.]*$/iD', $name) === 1;
+}

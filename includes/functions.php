@@ -78,13 +78,18 @@ function get_ban(): void
 
             $is_banned = false;
 
-            //first .. replace all * with something good .
-
             if (!empty($ip) && strpos($banned_item, '.') !== false) {
-                $replace_it = str_replace('*', '([0-9]{1,3})', $banned_item);
-                $replace_it = str_replace('.', '\.', $replace_it);
+                //a * is any number of one part of the address: 1.2.3.* is 1.2.3.0 to 1.2.3.255, never 11.2.3.4,
+                //and a * at the end is the rest of the address: 10.* is 10.0.0.0 to 10.255.255.255
+                $pattern = preg_quote($banned_item, '/');
 
-                $is_banned = $ip === $banned_item || @preg_match('/' . preg_quote($replace_it, '/') . '/i', $ip);
+                if (str_ends_with($pattern, '\*')) {
+                    $pattern = substr($pattern, 0, -2) . '[0-9.]+';
+                }
+
+                $pattern = '/^' . str_replace('\*', '[0-9]{1,3}', $pattern) . '$/D';
+
+                $is_banned = $ip === $banned_item || preg_match($pattern, $ip) === 1;
             } elseif (
                 //both are saved encoded, but not always the same times (older lists encoded every item again at each change)
                 !empty($username) &&
@@ -1492,27 +1497,17 @@ function klj_clean_old(string $table, string $for = 'all'): void
  */
 function get_ip(): string
 {
-    $ip = '';
+    $ip = kleeja_plain_ip((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
 
-    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
-        $ip = $_SERVER['HTTP_CF_CONNECTING_IP'];
-    } elseif (!empty($_SERVER['REMOTE_ADDR'])) {
-        $ip = $_SERVER['REMOTE_ADDR'];
-    }
+    //behind Cloudflare, the visitor is in CF-Connecting-IP. It is read when the request comes from an address
+    //of Cloudflare, or from a local or private address, a proxy between Cloudflare and PHP
+    //(cloudflared, nginx, Caddy, a Docker network).
+    //a site behind another proxy reads its header in the kleeja_get_ip_func hook
+    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP']) && (kleeja_is_cloudflare_ip($ip) || kleeja_is_local_ip($ip))) {
+        $cf_ip = kleeja_plain_ip(trim(explode(',', (string) $_SERVER['HTTP_CF_CONNECTING_IP'])[0]));
 
-    //if IP chain
-    if (strpos($ip, ',') !== false) {
-        $ip = explode(',', $ip);
-        $ip = trim($ip[0]);
-    }
-
-    //is it IPv6?
-    $ip_v6 = preg_match('/^[0-9a-f]{1,4}:([0-9a-f]{0,4}:){1,6}[0-9a-f]{1,4}$/', $ip);
-
-    if ($ip_v6) {
-        //does it IPv4 hide in a IPv6 style
-        if (stripos($ip, '::ffff:') === 0) {
-            $ip = substr($ip, 7);
+        if ($cf_ip !== '') {
+            $ip = $cf_ip;
         }
     }
 
@@ -1520,6 +1515,104 @@ function get_ip(): string
     extract(runHook('kleeja_get_ip_func', get_defined_vars()));
 
     return $return;
+}
+
+/**
+ * an IP address without the ::ffff: of an IPv4 address written as IPv6
+ * @return string empty when it is not an IP address
+ */
+function kleeja_plain_ip(string $ip): string
+{
+    if (stripos($ip, '::ffff:') === 0 && filter_var(substr($ip, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+        $ip = substr($ip, 7);
+    }
+
+    return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '';
+}
+
+/**
+ * whether the address is a loopback, private or reserved one, which a visitor on the internet can't come from
+ */
+function kleeja_is_local_ip(string $ip): bool
+{
+    return filter_var($ip, FILTER_VALIDATE_IP) !== false &&
+        filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+}
+
+/**
+ * whether the address is one of Cloudflare's, which CF-Connecting-IP is read from
+ */
+function kleeja_is_cloudflare_ip(string $ip): bool
+{
+    //https://www.cloudflare.com/ips/, checked on 2026-11-17
+    static $ranges = [
+        '173.245.48.0/20',
+        '103.21.244.0/22',
+        '103.22.200.0/22',
+        '103.31.4.0/22',
+        '141.101.64.0/18',
+        '108.162.192.0/18',
+        '190.93.240.0/20',
+        '188.114.96.0/20',
+        '197.234.240.0/22',
+        '198.41.128.0/17',
+        '162.158.0.0/15',
+        '104.16.0.0/13',
+        '104.24.0.0/14',
+        '172.64.0.0/13',
+        '131.0.72.0/22',
+        '2400:cb00::/32',
+        '2606:4700::/32',
+        '2803:f800::/32',
+        '2405:b500::/32',
+        '2405:8100::/32',
+        '2a06:98c0::/29',
+        '2c0f:f248::/32',
+    ];
+
+    foreach ($ranges as $range) {
+        if (kleeja_ip_in_range($ip, $range)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * whether an IPv4 or IPv6 address is in a range written as address/bits, like 104.16.0.0/13
+ */
+function kleeja_ip_in_range(string $ip, string $range): bool
+{
+    [$subnet, $bits] = array_pad(explode('/', $range, 2), 2, '');
+
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false || filter_var($subnet, FILTER_VALIDATE_IP) === false) {
+        return false;
+    }
+
+    $ip_bytes = (string) inet_pton($ip);
+    $subnet_bytes = (string) inet_pton($subnet);
+
+    //an IPv4 address is never in an IPv6 range, nor the other way
+    if (strlen($ip_bytes) !== strlen($subnet_bytes)) {
+        return false;
+    }
+
+    $bits = $bits === '' ? strlen($ip_bytes) * 8 : (int) $bits;
+    $full_bytes = intdiv($bits, 8);
+    $rest_bits = $bits % 8;
+
+    if (strncmp($ip_bytes, $subnet_bytes, $full_bytes) !== 0) {
+        return false;
+    }
+
+    if ($rest_bits === 0) {
+        return true;
+    }
+
+    $mask = chr((0xff << (8 - $rest_bits)) & 0xff);
+
+    return ($ip_bytes[$full_bytes] & $mask) === ($subnet_bytes[$full_bytes] & $mask);
 }
 
 /**

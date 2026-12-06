@@ -50,7 +50,7 @@ if (
                 }
             }
 
-            if (empty(p('lname')) || empty(p($pass_field))) {
+            if (empty(p($pass_field))) {
                 $ERRORS[] = $lang['EMPTY_FIELDS'];
             } elseif (!user_can('enter_acp')) {
                 $ERRORS[] = $lang['U_NOT_ADMIN'];
@@ -61,8 +61,10 @@ if (
             extract(runHook('admin_login_submit', get_defined_vars()));
 
             if (empty($ERRORS)) {
-                if ($f = $usrcp->data(p('lname'), p($pass_field), expire: 3600 * 6, loginadm: true)) {
-                    $_SESSION['USER_SESS'] = KJ_SESSION;
+                //checks the password of the user who is logged in, see usrcp::normal()
+                if ($f = $usrcp->data((string) $usrcp->name(), p($pass_field), expire: 3600 * 6, loginadm: true)) {
+                    //the login gave this session a new id, KJ_SESSION is the old one, see usrcp::new_session()
+                    $_SESSION['USER_SESS'] = preg_replace('/[^-,a-zA-Z0-9]/', '', session_id());
                     $_SESSION['ADMINLOGIN'] = md5(sha1($config['h_key']) . $usrcp->name() . $config['siteurl']);
                     //to make sure, sometime setting time from functions doesn't work
                     $_SESSION['ADMINLOGIN_T'] = time() + 18000;

@@ -1,0 +1,49 @@
+<div class="row justify-content-center">
+    <div class="col-md-8 col-lg-6 col-xl-5">
+        <div class="card shadow-sm">
+            <div class="card-body p-4 p-md-5">
+
+                <div class="text-center mb-4">
+                    <span class="icon-box icon-box-lg rounded-circle bg-primary-subtle text-primary-emphasis mb-3"><i class="fa-solid fa-key"></i></span>
+                    <h1 class="h3 fw-bold mb-1">{title}</h1>
+                    <p class="text-body-secondary mb-0">{lang.E_GET_NEWPASS}</p>
+                </div>
+
+
+                <!-- error messages -->
+                <IF NAME="ERRORS">
+                <div class="alert alert-danger small" role="alert">
+                    <ul class="mb-0 ps-3">
+                        <LOOP NAME="ERRORS">
+                        <li>{%value%}</li>
+                        </LOOP>
+                    </ul>
+                </div>
+                </IF>
+
+
+                <form action="{action}" method="post">
+
+                    <div class="form-floating mb-3">
+                        <input type="password" class="form-control" id="npass" name="npass" placeholder="{lang.NEW}" dir="ltr" autocomplete="new-password" required>
+                        <label for="npass">{lang.NEW}</label>
+                    </div>
+
+                    <div class="form-floating mb-4">
+                        <input type="password" class="form-control" id="npass2" name="npass2" placeholder="{lang.NEW_AGAIN}" dir="ltr" autocomplete="new-password" required>
+                        <label for="npass2">{lang.NEW_AGAIN}</label>
+                    </div>
+
+                    {H_FORM_KEYS}
+
+                    <button type="submit" name="submit" value="{lang.PASS_CHANGE}" class="btn btn-primary btn-lg w-100">{lang.PASS_CHANGE}</button>
+
+                    <p class="text-center small mt-4 mb-0">
+                        <a href="{config.siteurl}(config.mod_writer?login.html:ucp.php?go=login)" class="text-decoration-none"><i class="fa-solid fa-arrow-left icon-dir me-1"></i>{lang.LOGIN}</a>
+                    </p>
+                </form>
+
+            </div>
+        </div>
+    </div>
+</div>
