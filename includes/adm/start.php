@@ -227,6 +227,36 @@ if (function_exists('fileperms') && !defined('KLEEJA_NO_CONFIG_CHECK') && strtou
     }
 }
 
+//this visit came through a proxy on this server or network that is not in TRUSTED_PROXIES, so get_ip() gives
+//the address of the proxy for every visitor, see kleeja_untrusted_proxy()
+$proxy_ip = kleeja_untrusted_proxy();
+
+if ($proxy_ip !== '') {
+    //one line with the proxies of config.php and this one, PHP ignores a second define() of the constant.
+    //only the entries that are an address or a range, so the line is valid PHP whatever config.php has
+    $trusted_proxies = array_filter(
+        kleeja_trusted_proxies(),
+        fn($entry) => preg_match('#^[0-9a-f:.]+(/\d+)?$#iD', $entry) === 1,
+    );
+    $trusted_proxies_line = sprintf(
+        "define('TRUSTED_PROXIES', '%s');",
+        implode(', ', array_merge($trusted_proxies, [$proxy_ip])),
+    );
+
+    $ADM_NOTIFICATIONS['proxy_not_trusted'] = [
+        'id' => 'proxy_not_trusted',
+        'msg_type' => 'info',
+        'title' => $lang['NOTE'],
+        'msg' => sprintf(
+            $lang['PROXY_NOT_TRUSTED'],
+            //an address like ::1 is shown backwards in Arabic without its own direction
+            '<bdi dir="ltr">' . $proxy_ip . '</bdi>',
+            '<code dir="ltr">' . htmlspecialchars($trusted_proxies_line, ENT_QUOTES) . '</code>',
+            '<code dir="ltr">&lt;?php</code>',
+        ),
+    ];
+}
+
 //no htaccess
 if (!file_exists(PATH . $config['foldername'] . '/.htaccess')) {
     $ADM_NOTIFICATIONS['htaccess_u'] = [

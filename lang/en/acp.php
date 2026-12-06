@@ -141,6 +141,8 @@ return [
     'NEW_EXT_EXISTS_B4' => 'The extension %s already exists!.',
     'CONFIG_WRITEABLE' =>
         'The file config.php is currently writable, We strongly recommend that it be changed to 640 or at least 644.',
+    'PROXY_NOT_TRUSTED' =>
+        'This page came through a proxy at %1$s, and Kleeja doesn\'t read the visitor address that it forwards, because the proxy is not trusted. So every visitor has the address %1$s, for bans and upload limits. If this proxy is part of your site (cloudflared, nginx, Caddy, Traefik, IIS…) and adds the visitor address to X-Forwarded-For, put the line below in config.php right after %3$s, in place of its TRUSTED_PROXIES line if it has one. Don\'t add it if %1$s is only the gateway of a Docker or Podman port with no proxy behind it, because then any visitor could choose their own address.<br />%2$s',
     'USERS_NOT_NORMAL_SYS' =>
         'The current users system is not the normal one, which means that the current users cannot be edited from here but from the script that was integrated with Kleeja, those users use the normal membership system.',
     'DIMENSIONS_THMB' => 'Thumbs dimensions',

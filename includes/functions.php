@@ -1493,23 +1493,18 @@ function klj_clean_old(string $table, string $for = 'all'): void
 }
 
 /**
- * get_ip() for the user
+ * the IP of the visitor, for the bans, the upload limits and the files. It is REMOTE_ADDR, unless the request came
+ * through Cloudflare or a proxy of TRUSTED_PROXIES, see kleeja_forwarded_ip(). Any client can send the headers
+ * of a proxy, so they are never read from other addresses
  */
 function get_ip(): string
 {
-    $ip = kleeja_plain_ip((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
-
-    //behind Cloudflare, the visitor is in CF-Connecting-IP. It is read when the request comes from an address
-    //of Cloudflare, or from a local or private address, a proxy between Cloudflare and PHP
-    //(cloudflared, nginx, Caddy, a Docker network).
-    //a site behind another proxy reads its header in the kleeja_get_ip_func hook
-    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP']) && (kleeja_is_cloudflare_ip($ip) || kleeja_is_local_ip($ip))) {
-        $cf_ip = kleeja_plain_ip(trim(explode(',', (string) $_SERVER['HTTP_CF_CONNECTING_IP'])[0]));
-
-        if ($cf_ip !== '') {
-            $ip = $cf_ip;
-        }
-    }
+    $ip = kleeja_forwarded_ip(
+        kleeja_plain_ip((string) ($_SERVER['REMOTE_ADDR'] ?? '')),
+        (string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''),
+        (string) ($_SERVER['HTTP_CF_CONNECTING_IP'] ?? ''),
+        kleeja_trusted_proxies(),
+    );
 
     $return = preg_replace('/[^0-9a-z.:]/i', '', $ip);
     extract(runHook('kleeja_get_ip_func', get_defined_vars()));
@@ -1518,23 +1513,154 @@ function get_ip(): string
 }
 
 /**
- * an IP address without the ::ffff: of an IPv4 address written as IPv6
+ * the visitor behind the proxies of this site. While the address is one of $proxies, it is replaced with the last
+ * address of X-Forwarded-For, which that proxy added (the addresses before it come from the visitor). Then an address
+ * of Cloudflare is replaced with CF-Connecting-IP, the visitor that Cloudflare gives
+ * @param string $peer          the address that connected to the web server, from kleeja_plain_ip()
+ * @param string $forwarded_for the X-Forwarded-For header
+ * @param string $cf_connecting the CF-Connecting-IP header
+ * @param array  $proxies       addresses and ranges, see kleeja_trusted_proxies()
+ */
+function kleeja_forwarded_ip(string $peer, string $forwarded_for, string $cf_connecting, array $proxies): string
+{
+    [$peer] = kleeja_walk_proxies($peer, $forwarded_for, $proxies);
+
+    if (kleeja_is_cloudflare_ip($peer)) {
+        $visitor = kleeja_plain_ip($cf_connecting);
+
+        if ($visitor !== '') {
+            $peer = $visitor;
+        }
+    }
+
+    return $peer;
+}
+
+/**
+ * goes back through X-Forwarded-For while the address is one of $proxies. Each of them added the address before it
+ * at the end of the header
+ * @param string $peer          the address that connected to the web server, from kleeja_plain_ip()
+ * @param string $forwarded_for the X-Forwarded-For header
+ * @param array  $proxies       addresses and ranges, see kleeja_trusted_proxies()
+ * @return array the first address that is not one of $proxies, or the last proxy when it added no address,
+ *               then the entries of X-Forwarded-For that are before it
+ */
+function kleeja_walk_proxies(string $peer, string $forwarded_for, array $proxies): array
+{
+    $forwarded = explode(',', $forwarded_for);
+
+    while ($peer !== '' && kleeja_ip_in_ranges($peer, $proxies)) {
+        $before_proxy = kleeja_forwarded_address((string) array_pop($forwarded));
+
+        //the proxy added no address, or not an address: the proxy is the visitor
+        if ($before_proxy === '') {
+            break;
+        }
+
+        $peer = $before_proxy;
+    }
+
+    return [$peer, $forwarded];
+}
+
+/**
+ * an entry of X-Forwarded-For as kleeja_plain_ip() gives it. Some proxies add the port of the visitor,
+ * like IIS ARR and Azure: 1.2.3.4:5678 and [2001:db8::1]:5678
+ * @return string empty when it is not an IP address
+ */
+function kleeja_forwarded_address(string $entry): string
+{
+    $entry = trim($entry);
+
+    if (
+        preg_match('/^\[([0-9a-f:.]+)\](?::\d+)?$/iD', $entry, $match) === 1 ||
+        preg_match('/^([0-9.]+):\d+$/D', $entry, $match) === 1
+    ) {
+        $entry = $match[1];
+    }
+
+    return kleeja_plain_ip($entry);
+}
+
+/**
+ * the proxies in front of this site, which give the address of the visitor in X-Forwarded-For: cloudflared, nginx,
+ * Caddy, Traefik... Cloudflare is not listed, it is always read. In config.php, addresses or ranges:
+ * define('TRUSTED_PROXIES', '127.0.0.1, 172.16.0.0/12');
+ * Only a proxy that adds the address to X-Forwarded-For can be listed: from a listed address that doesn't (the gateway
+ * of a Docker port with no proxy), any visitor chooses the address in that header
+ */
+function kleeja_trusted_proxies(): array
+{
+    if (!defined('TRUSTED_PROXIES')) {
+        return [];
+    }
+
+    $proxies = is_array(TRUSTED_PROXIES) ? implode(',', TRUSTED_PROXIES) : (string) TRUSTED_PROXIES;
+
+    return preg_split('/[\s,]+/', $proxies, -1, PREG_SPLIT_NO_EMPTY);
+}
+
+/**
+ * a proxy on this server or network that is not in TRUSTED_PROXIES, so get_ip() gives its address for every visitor.
+ * It is the address where get_ip() stops, when it is local and X-Forwarded-For has an address before it: listing it
+ * would make get_ip() read that address. Behind several proxies, it is the first one that is not listed
+ * @return string empty when there is none
+ */
+function kleeja_untrusted_proxy(): string
+{
+    $proxies = kleeja_trusted_proxies();
+
+    [$address, $before] = kleeja_walk_proxies(
+        kleeja_plain_ip((string) ($_SERVER['REMOTE_ADDR'] ?? '')),
+        (string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''),
+        $proxies,
+    );
+
+    //a visitor on the network behind a listed proxy is local too, but nothing is before it
+    if (kleeja_forwarded_address((string) end($before)) === '') {
+        return '';
+    }
+
+    return kleeja_is_local_ip($address) && !kleeja_ip_in_ranges($address, $proxies) ? $address : '';
+}
+
+/**
+ * an IP address written one way only, so the same address is always the same text: lowercase and short IPv6,
+ * and an IPv4 address written as IPv6 (::ffff:1.2.3.4) as IPv4
  * @return string empty when it is not an IP address
  */
 function kleeja_plain_ip(string $ip): string
 {
-    if (stripos($ip, '::ffff:') === 0 && filter_var(substr($ip, 7), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-        $ip = substr($ip, 7);
+    $ip = trim($ip);
+
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        return '';
     }
 
-    return filter_var($ip, FILTER_VALIDATE_IP) !== false ? $ip : '';
+    return (string) inet_ntop(kleeja_unmap_ipv4((string) inet_pton($ip)));
 }
 
 /**
- * whether the address is a loopback, private or reserved one, which a visitor on the internet can't come from
+ * the 4 bytes of an IPv4 address written as IPv6 (::ffff:1.2.3.4), the bytes of other addresses as they are
+ * @param string $packed an address from inet_pton()
+ */
+function kleeja_unmap_ipv4(string $packed): string
+{
+    return strlen($packed) === 16 && str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")
+        ? substr($packed, 12)
+        : $packed;
+}
+
+/**
+ * whether the address is a loopback, private or reserved one, which a visitor on the internet can't come from.
+ * 100.64.0.0/10 is the shared space of carrier-grade NAT, where Tailscale and the load balancers of Alibaba Cloud are
  */
 function kleeja_is_local_ip(string $ip): bool
 {
+    if (kleeja_ip_in_range($ip, '100.64.0.0/10')) {
+        return true;
+    }
+
     return filter_var($ip, FILTER_VALIDATE_IP) !== false &&
         filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
 }
@@ -1570,8 +1696,16 @@ function kleeja_is_cloudflare_ip(string $ip): bool
         '2c0f:f248::/32',
     ];
 
+    return kleeja_ip_in_ranges($ip, $ranges);
+}
+
+/**
+ * whether the address is one of the addresses or ranges, see kleeja_ip_in_range()
+ */
+function kleeja_ip_in_ranges(string $ip, array $ranges): bool
+{
     foreach ($ranges as $range) {
-        if (kleeja_ip_in_range($ip, $range)) {
+        if (kleeja_ip_in_range($ip, (string) $range)) {
             return true;
         }
     }
@@ -1580,25 +1714,34 @@ function kleeja_is_cloudflare_ip(string $ip): bool
 }
 
 /**
- * whether an IPv4 or IPv6 address is in a range written as address/bits, like 104.16.0.0/13
+ * whether an IPv4 or IPv6 address is in a range written as address/bits, like 104.16.0.0/13,
+ * or is the address, when the range has no /bits
  */
 function kleeja_ip_in_range(string $ip, string $range): bool
 {
-    [$subnet, $bits] = array_pad(explode('/', $range, 2), 2, '');
+    [$subnet, $bits] = array_pad(explode('/', trim($range), 2), 2, '');
 
-    if (filter_var($ip, FILTER_VALIDATE_IP) === false || filter_var($subnet, FILTER_VALIDATE_IP) === false) {
+    //a range of config.php with wrong bits matches nothing, (int) would make 'abc' a /0, every address
+    if (
+        filter_var($ip, FILTER_VALIDATE_IP) === false ||
+        filter_var($subnet, FILTER_VALIDATE_IP) === false ||
+        ($bits !== '' && preg_match('/^\d+$/D', $bits) !== 1)
+    ) {
         return false;
     }
 
-    $ip_bytes = (string) inet_pton($ip);
-    $subnet_bytes = (string) inet_pton($subnet);
+    //IPv4 written as IPv6 is compared as IPv4, like kleeja_plain_ip() gives it: ::ffff:10.0.0.0/104 is 10.0.0.0/8
+    $ip_bytes = kleeja_unmap_ipv4((string) inet_pton($ip));
+    $subnet_written = (string) inet_pton($subnet);
+    $subnet_bytes = kleeja_unmap_ipv4($subnet_written);
+    $bits =
+        $bits === '' ? strlen($subnet_bytes) * 8 : (int) $bits - (strlen($subnet_written) - strlen($subnet_bytes)) * 8;
 
     //an IPv4 address is never in an IPv6 range, nor the other way
-    if (strlen($ip_bytes) !== strlen($subnet_bytes)) {
+    if (strlen($ip_bytes) !== strlen($subnet_bytes) || $bits < 0 || $bits > strlen($ip_bytes) * 8) {
         return false;
     }
 
-    $bits = $bits === '' ? strlen($ip_bytes) * 8 : (int) $bits;
     $full_bytes = intdiv($bits, 8);
     $rest_bits = $bits % 8;
 
